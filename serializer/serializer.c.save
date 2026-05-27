@@ -1,0 +1,215 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <pthread.h>
+#include <string.h>
+
+#include "serializer-api.h"
+#include "serializer.h"
+
+serializer_t *create_serializer() {
+    serializer_t *temp = NULL;
+
+    // Allocate necessary structures using malloc...
+    temp = malloc(sizeof(serializer_t));
+    if (!temp) {
+        perror("problem in allocating the serializer");
+        exit(EXIT_FAILURE);
+    }
+    pthread_mutex_init(&temp->lock, NULL);
+    return temp;
+}
+
+void destroy_serializer(serializer_t *serial) {
+
+    // Free memory...
+    pthread_mutex_destroy(&serial->lock);
+    free(serial);
+}
+
+void enter_serializer(serializer_t *serial) {
+
+    // Gain possession of the serializer
+    pthread_mutex_lock(&serial->lock);
+}
+
+void exit_serializer(serializer_t *serial) {
+
+    // Release
+    pthread_mutex_unlock(&serial->lock);
+}
+
+crowd_t *create_crowd(serializer_t *crowd) {
+    crowd_t *temp = NULL;
+
+    // Allocate necessary structures using malloc...
+    temp = malloc(sizeof(crowd_t));
+    if (!temp) {
+        perror("problem in allocating the crowd");
+        exit(EXIT_FAILURE);
+    }
+    temp->count = 0;
+    pthread_cond_init(&temp->crowd_cond, NULL);
+    return temp;
+}
+
+void destroy_crowd(serializer_t *serial, crowd_t *crowd) {
+
+    // Free memory...
+    pthread_cond_destroy(&crowd->crowd_cond);
+    free(crowd);
+}
+
+void join_crowd(serializer_t *serial, crowd_t *crowd, void (*body)(void *), void *body_args) {
+
+    // xxxPut the executing thread into crowd  xxx should it takes the serializer?
+    crowd->count++;  // Increment crowd count
+    exit_serializer(serial);  // Release serializer lock so others can proceed xxxbefore the execution?
+
+    // Execute the thread's function (body)
+    body(body_args);
+
+    // Re-acquire serializer lock after completing the work   xxxDo we need to aquire the lock?
+    enter_serializer(serial);
+
+    // Perform leave_crowd operation
+    crowd->count--;  // Decrement crowd count
+    if (crowd->count == 0) {
+        pthread_cond_broadcast(&crowd->crowd_cond);  // Wake up all waiting threads if crowd is empty
+    }
+    exit_serializer(serial);
+}
+
+int crowd_count(serializer_t *serial, crowd_t *crowd) {
+    int ret = crowd->count;
+
+    return ret;
+}
+
+
+queue_t *create_queue(serializer_t *serial) {
+    queue_t *queue = malloc(sizeof(queue_t));
+    if (!queue) return NULL; // Check for memory allocation failure
+    queue->front = NULL;
+    queue->rear = NULL;
+
+    // Initialize the condition variable and mutex
+    pthread_cond_init(&queue->cond, NULL);
+    pthread_mutex_init(&queue->lock, NULL);
+
+    return queue;
+}
+
+
+
+
+
+
+//queue_t *create_queue(serializer_t *serial) {
+ //   queue_t *temp = NULL;
+
+    // Allocate necessary structures using malloc...
+//    temp  = malloc(sizeof(queue_t));
+//    if (!temp) {
+//        perror("problem in allocating the queue");
+//        exit(EXIT_FAILURE);
+//    }
+//    pthread_cond_init(&temp->cond, NULL);
+//    return temp;
+//}
+
+//void destroy_queue(serializer_t *serial, queue_t *queue) {
+
+    // Free memory...
+//    pthread_cond_destroy(&queue->cond);
+//    free(queue);
+
+//}
+
+void destroy_queue(serializer_t *serial, queue_t *queue) {
+    // Free all nodes in the queue
+    while (queue->front != NULL) {
+        queue_node_t *temp = queue->front;
+        queue->front = queue->front->next;
+        free(temp);
+    }
+    
+    // Destroy the condition variable and mutex
+    pthread_cond_destroy(&queue->cond);
+    pthread_mutex_destroy(&queue->lock);
+    
+    // Free the queue itself
+    free(queue);
+}
+
+
+//void enqueue(serializer_t *serial, queue_t *queue, bool (*cond)(void *)) {
+//    pthread_mutex_lock(&queue->lock);
+
+    // Place the executing thread into end of queue
+//    queue->count++;
+//    while (queue->count > 1) {
+//       pthread_cond_wait(&queue->cond, &serial->lock);
+//    }
+
+//    queue->count--;  // Decrement the count to indicate the thread is dequeued
+//    pthread_cond_broadcast(&queue->cond);
+
+
+
+
+    // Check condition when head of queue is reached
+    // while (!cond(NULL)) {  // Wait until the condition is true
+    //     pthread_cond_wait(&queue->cond, &serial->lock);
+    // }
+    // Once the condition is satisfied, this thread can proceed
+    // The thread is effectively dequeued because it proceeds to its work
+    // Optionally, notify the next waiting thread in the queue to check its condition
+    // pthread_cond_broadcast(&queue->cond);  // Signal other waiting threads
+//}
+
+
+
+void enqueue(serializer_t *serial, queue_t *queue, bool (*cond)(void *)) {
+    pthread_mutex_lock(&queue->lock);  // Lock the queue
+    exit_serializer(serial);
+
+    // Create a new node for the thread
+    queue_node_t *new_node = malloc(sizeof(queue_node_t));
+    //if (!new_node) {
+    //    pthread_mutex_unlock(&queue->lock);
+    //    return; // Handle memory allocation failure
+    //}
+    new_node->thread = pthread_self(); // Store the current thread ID
+    new_node->next = NULL;
+
+    // Add the new node to the end of the queue
+    if (queue->rear) {
+        queue->rear->next = new_node; // Link the old rear to the new node
+    } else {
+        queue->front = new_node; // The queue was empty
+    }
+    queue->rear = new_node; // Update the rear pointer
+
+    // Check conditions while waiting
+    while (queue->front->thread != pthread_self()|| !cond(NULL)) { //!cond(NULL) Call cond with NULL
+        pthread_cond_wait(&queue->cond, &queue->lock); // Wait until conditions are met
+    }
+
+    // The thread can proceed (it is at the head of the queue)
+    // Perform the desired operation here (not shown)
+
+    // Dequeue operation
+    enter_serializer(serial);
+    queue_node_t *temp = queue->front;
+    queue->front = queue->front->next; // Move front pointer to next node
+    if (queue->front == NULL) {
+        queue->rear = NULL; // If the queue is now empty, update rear
+    }
+    free(temp); // Free the dequeued node
+
+    pthread_cond_broadcast(&queue->cond); // Wake up any waiting threads
+    pthread_mutex_unlock(&queue->lock); // Unlock the queue
+}
+

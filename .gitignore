@@ -1,0 +1,10 @@
+*.o
+*.a
+*.txt
+*.db
+out*
+
+__MACOSX/
+.DS_Store
+*.pem
+.env
